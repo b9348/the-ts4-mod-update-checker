@@ -1,0 +1,47 @@
+[package]
+name = "sims4-mod-checker"
+version = "0.1.0"
+description = "模拟人生4 Mod 更新检测程序"
+authors = ["you"]
+edition = "2021"
+
+[lib]
+name = "sims4_mod_checker_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "sims4-mod-checker"
+path = "src/main.rs"
+
+[profile.release]
+strip = true
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[profile.dev]
+incremental = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "=2.9.0", features = [] }
+tauri-plugin-shell = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dirs = "5"
+reqwest = { version = "0.12", features = ["json"] }
+chrono = { version = "0.4", features = ["serde"] }
+regex = "1"
+headless_chrome = "1.0"
+opener = "0.7"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.52"
+pelite = "0.10"
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]

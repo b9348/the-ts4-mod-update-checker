@@ -1,0 +1,215 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: Install pnpm
+        uses: pnpm/action-setup@v2
+        with:
+          version: 9
+      
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 'lts/*'
+          cache: 'pnpm'
+      
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+      
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+      
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+      
+      - name: Build the app
+        run: pnpm tauri build
+      
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-exe
+          path: src-tauri/target/release/sims4-mod-checker.exe
+
+  build-macos:
+    runs-on: macos-latest
+    strategy:
+      matrix:
+        arch: [x86_64, aarch64]
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: Install pnpm
+        uses: pnpm/action-setup@v2
+        with:
+          version: 9
+      
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 'lts/*'
+          cache: 'pnpm'
+      
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.arch == 'aarch64' && 'aarch64-apple-darwin' || 'x86_64-apple-darwin' }}
+      
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+      
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+      
+      - name: Build macOS app (${{ matrix.arch }})
+        run: |
+          export TAURI_ARCH=${{ matrix.arch }}
+          pnpm tauri build --target ${{ matrix.arch == 'aarch64' && 'aarch64-apple-darwin' || 'x86_64-apple-darwin' }}
+      
+      - name: Package macOS app
+        run: |
+          cd src-tauri/target/${{ matrix.arch == 'aarch64' && 'aarch64-apple-darwin' || 'x86_64-apple-darwin' }}/release/bundle/macos
+          tar -czf ../../../sims4-mod-checker-macos-${{ matrix.arch }}.tar.gz *.app
+      
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-app-${{ matrix.arch }}
+          path: src-tauri/target/${{ matrix.arch == 'aarch64' && 'aarch64-apple-darwin' || 'x86_64-apple-darwin' }}/release/bundle/macos/*.app
+
+  create-universal-binary:
+    needs: build-macos
+    runs-on: macos-latest
+    steps:
+      - name: Download Intel artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-app-x86_64
+          path: ./intel
+      
+      - name: Download ARM artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-app-aarch64
+          path: ./arm
+      
+      - name: Create Universal Binary
+        run: |
+          # 调试：查看下载的文件结构
+          echo "=== Intel artifact structure ==="
+          ls -la ./intel/
+          find ./intel -type f -name "*.app" -o -type d -name "*.app" | head -5
+          
+          echo "=== ARM artifact structure ==="
+          ls -la ./arm/
+          find ./arm -type f -name "*.app" -o -type d -name "*.app" | head -5
+          
+          # 创建输出目录
+          mkdir -p ./universal
+          
+          # 获取 app 名称（使用 find 代替 ls 更安全）
+          INTEL_APP=$(find ./intel -name "*.app" -type d | head -n 1)
+          ARM_APP=$(find ./arm -name "*.app" -type d | head -n 1)
+          
+          if [ -z "$INTEL_APP" ] || [ -z "$ARM_APP" ]; then
+            echo "Error: Could not find .app bundles"
+            exit 1
+          fi
+          
+          APP_NAME=$(basename "$INTEL_APP")
+          echo "App name: $APP_NAME"
+          echo "Intel app: $INTEL_APP"
+          echo "ARM app: $ARM_APP"
+          
+          # 复制 Intel 版本作为基础
+          cp -R "$INTEL_APP" ./universal/
+          
+          # 获取可执行文件名（MacOS 目录下的二进制文件）
+          INTEL_BINARY=$(find "$INTEL_APP/Contents/MacOS" -type f | head -n 1)
+          ARM_BINARY=$(find "$ARM_APP/Contents/MacOS" -type f | head -n 1)
+          BINARY_NAME=$(basename "$INTEL_BINARY")
+          
+          echo "Intel binary: $INTEL_BINARY"
+          echo "ARM binary: $ARM_BINARY"
+          echo "Binary name: $BINARY_NAME"
+          
+          # 合并二进制文件
+          lipo -create \
+            "$INTEL_BINARY" \
+            "$ARM_BINARY" \
+            -output "./universal/$APP_NAME/Contents/MacOS/$BINARY_NAME"
+          
+          # 验证 Universal Binary
+          echo "=== Verifying Universal Binary ==="
+          lipo -info "./universal/$APP_NAME/Contents/MacOS/$BINARY_NAME"
+          
+          # 打包 Universal Binary
+          cd ./universal
+          tar -czf ../sims4-mod-checker-macos-universal.tar.gz "$APP_NAME"
+      
+      - name: Upload Universal artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-universal
+          path: sims4-mod-checker-macos-universal.tar.gz
+
+  release:
+    needs: [build-windows, create-universal-binary]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Windows artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-exe
+          path: ./artifacts
+      
+      - name: Download macOS Universal artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-universal
+          path: ./artifacts
+      
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: 'Sims4 Mod Checker ${{ github.ref_name }}'
+          body: |
+            ## 下载
+            
+            ### Windows
+            - `sims4-mod-checker.exe` - 双击直接运行
+            
+            ### macOS
+            - `sims4-mod-checker-macos-universal.tar.gz` - 支持 Intel 和 Apple Silicon Mac
+              1. 解压 tar.gz 文件
+              2. 将 .app 拖到应用程序文件夹或直接双击运行
+              3. 首次运行时如遇 Gatekeeper 警告，请前往 **系统设置 > 隐私与安全** 点击"仍要打开"
+            
+            ### 注意事项
+            - Windows 版本无需安装，双击 exe 即可运行
+            - macOS 版本为 Universal Binary，同时支持 Intel 和 Apple Silicon 芯片
+            - 由于未进行代码签名，macOS 版本首次运行需要手动允许
+          draft: false
+          prerelease: false
+          files: |
+            ./artifacts/sims4-mod-checker.exe
+            ./artifacts/sims4-mod-checker-macos-universal.tar.gz
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
